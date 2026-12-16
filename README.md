@@ -23,7 +23,7 @@ Standard "Chat with Data" or LLM-driven analytics bots fail in enterprise enviro
 
 **Autonomous Metric RCA Copilot** is built on a foundational principle: **Strict separation of compute and reasoning.**
 * **Deterministic Compute**: All variance attribution, SQL pushdown, Benjamini-Hochberg false discovery rate control, and decision tree mining run strictly through deterministic analytical engines (DuckDB, NumPy, SciPy, Scikit-learn).
-* **Bounded Reasoning**: LLMs (Gemini 3.8 Flash) are strictly restricted to synthesizing executive narratives and prioritized action items from precomputed, statistically validated evidence. The LLM is never permitted to calculate math.
+* **Bounded Reasoning**: LLMs (Gemini 3.5 Flash Lite by default) are strictly restricted to synthesizing executive narratives and prioritized action items from precomputed, statistically validated evidence. The LLM is never permitted to calculate math.
 
 ---
 
@@ -63,7 +63,7 @@ flowchart TD
         D3 --> D4[Synthesize Evidence]
         D2 -- Yes: Driver Identified --> D4
         D4 --> D5{Gemini API Configured?}
-        D5 -- Yes --> E1[agents/llm_adapter.py: Gemini 3.8 Flash Interactions API]
+        D5 -- Yes --> E1[agents/llm_adapter.py: Gemini Content Generation API]
         D5 -- No / Outage --> E2[agents/llm_adapter.py: Labeled Deterministic Fallback]
     end
 
@@ -124,7 +124,7 @@ with DuckDBManager() as manager:
 ```
 
 ### 6. Resilient Hybrid LLM Architecture
-* Powered by **Gemini 3.8 Flash** via the Google GenAI SDK.
+* Powered by **Gemini (`gemini-3.5-flash-lite` default)** via the Google GenAI SDK with bounded retries and low-temperature synthesis.
 * **Evidence-Only Prompting**: The LLM prompt is strictly supplied with precalculated statistical findings, effects, and subgroup rules. The LLM never computes math.
 * **Zero-Downtime Deterministic Fallback**: If `GEMINI_API_KEY` is omitted or if provider quota/rate limits/timeouts occur, the engine returns a labeled deterministic narrative.
 * Safe error classification (`CONFIGURATION`, `TIMEOUT`, `AUTHENTICATION`, `QUOTA`, `NETWORK`, `PROVIDER`) without leaking credentials or raw stack traces.
@@ -195,7 +195,7 @@ To enable generative C-suite narratives and recommendations, configure your `.en
 
 ```env
 GEMINI_API_KEY=your_actual_gemini_api_key_here
-GEMINI_MODEL=gemini-flash-latest
+GEMINI_MODEL=gemini-3.5-flash-lite
 GEMINI_TIMEOUT_MS=120000
 SLACK_WEBHOOK_URL=https://hooks.slack.com/services/... # Optional
 ```

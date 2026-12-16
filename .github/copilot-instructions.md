@@ -5,7 +5,7 @@
 - OLAP Engine: DuckDB (in-memory / local `.duckdb`), with connectors for BigQuery/Snowflake pushdown
 - Agent Orchestration: LangGraph (`StateGraph`), Pydantic v2
 - Statistical Engine: Scikit-learn (`DecisionTreeClassifier`), NumPy, SciPy (Mix-Shift / Rate-Shift decomposition & Tree Mining)
-- Reasoning & Narrative: Gemini API (`gemini-3.8-flash`) / OpenAI (Hybrid LLM Seam for action recommendations)
+- Reasoning & Narrative: Gemini API (`gemini-3.5-flash-lite`) / OpenAI (Hybrid LLM Seam for action recommendations)
 - Presentation & Alerting: Streamlit, Plotly (`Waterfall`), Slack Webhooks
 
 ## Non-Negotiable Architectural Contracts

@@ -11,12 +11,28 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+from dotenv import load_dotenv
 
 # Streamlit may execute with ``src`` rather than the repository root as the
 # import root, so make both application and data packages explicit.
 project_root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(project_root / "src"))
 sys.path.insert(0, str(project_root))
+
+
+def _sync_runtime_secrets(root: Path) -> None:
+    """Populate missing runtime env vars from .env or Streamlit secrets."""
+    load_dotenv(dotenv_path=root / ".env")
+    try:
+        secrets = st.secrets
+        for key in ("GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_TIMEOUT_MS", "SLACK_WEBHOOK_URL"):
+            if not os.getenv(key) and key in secrets:
+                os.environ[key] = str(secrets[key])
+    except Exception:
+        pass
+
+
+_sync_runtime_secrets(project_root)
 
 from data.generate_synthetic_data import (  # noqa: E402
     generate_dataset,

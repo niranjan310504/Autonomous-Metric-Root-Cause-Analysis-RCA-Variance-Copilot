@@ -2,7 +2,7 @@
 
 [![Live Demo](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://auto-rca.streamlit.app/)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
-[![Tests Passing](https://img.shields.io/badge/pytest-113%20passed-brightgreen.svg)](tests/)
+[![Tests Passing](https://img.shields.io/badge/pytest-134%20passed-brightgreen.svg)](tests/)
 [![Type Checked](https://img.shields.io/badge/mypy-strict%20100%25-blueviolet.svg)](pyproject.toml)
 [![Linted](https://img.shields.io/badge/code%20style-ruff-black.svg)](pyproject.toml)
 [![Architecture](https://img.shields.io/badge/architecture-deterministic--first-orange.svg)](#-core-architecture--separation-of-concerns)
@@ -215,6 +215,67 @@ python scripts/verify_gemini.py
 streamlit run src/app.py
 ```
 
+#### 4. Run the FastAPI REST Service
+
+```bash
+uvicorn api.main:app --app-dir src --host 0.0.0.0 --port 8000
+```
+
+Interactive OpenAPI documentation is available at `http://localhost:8000/docs`. Available endpoints:
+* `GET /health` — Service readiness status (`{"status": "ok", "service": "autonomous-metric-rca-copilot"}`).
+* `POST /analyze/aggregate` — Runs `run_analysis` across `baseline` and `current` segment records.
+* `POST /analyze/timeseries` — Runs `run_timeseries_analysis` across timestamped `records` using `mode` (`"wow"` or `"yoy"`).
+
+Example requests:
+
+```bash
+# Health check
+curl http://localhost:8000/health
+
+# Aggregate analysis
+curl -X POST http://localhost:8000/analyze/aggregate \
+  -H "Content-Type: application/json" \
+  -d '{
+    "baseline": [
+      {"dimensions": {"device": "mobile", "channel": "direct"}, "visits": 3300, "conversions": 280},
+      {"dimensions": {"device": "desktop", "channel": "direct"}, "visits": 2100, "conversions": 200}
+    ],
+    "current": [
+      {"dimensions": {"device": "mobile", "channel": "direct"}, "visits": 3300, "conversions": 170},
+      {"dimensions": {"device": "desktop", "channel": "direct"}, "visits": 2100, "conversions": 195}
+    ]
+  }'
+
+# Time-series analysis (WoW / YoY)
+curl -X POST http://localhost:8000/analyze/timeseries \
+  -H "Content-Type: application/json" \
+  -d '{
+    "mode": "wow",
+    "records": [
+      {"dimensions": {"device": "mobile"}, "visits": 1000, "conversions": 90, "timestamp": "2026-01-01"},
+      {"dimensions": {"device": "desktop"}, "visits": 1000, "conversions": 95, "timestamp": "2026-01-01"},
+      {"dimensions": {"device": "mobile"}, "visits": 1000, "conversions": 50, "timestamp": "2026-01-12"},
+      {"dimensions": {"device": "desktop"}, "visits": 1000, "conversions": 95, "timestamp": "2026-01-12"}
+    ]
+  }'
+```
+
+#### 5. Run with Docker
+
+```bash
+# Build the container image
+docker build -t rca-copilot:latest .
+
+# Run the FastAPI service on port 8000 (non-root user)
+docker run --rm -p 8000:8000 rca-copilot:latest
+
+# Optional: pass GEMINI_API_KEY at runtime without baking secrets into the image
+docker run --rm -p 8000:8000 -e GEMINI_API_KEY=your_actual_gemini_api_key_here rca-copilot:latest
+
+# Optional: run the Streamlit UI from the same image
+docker run --rm -p 8501:8501 rca-copilot:latest streamlit run src/app.py --server.address 0.0.0.0 --server.port 8501
+```
+
 ---
 
 ## 📊 Dashboard Modes & Data Ingestion
@@ -235,7 +296,7 @@ The copilot supports four flexible data ingestion modes:
 ### Implemented
 * **Variance & Statistical Core**: Kitsberger rate/mix/interaction decomposition (`src/engine/variance_waterfall.py`), two-proportion $z$-test with Benjamini-Hochberg FDR control (`src/engine/statistical_significance.py`), weighted decision-tree subgroup mining (`src/engine/subgroup_miner.py`), and WoW/YoY time-series slicing (`src/engine/time_series_baseline.py`).
 * **Database Pushdown & Guardrails**: Read-only DuckDB `ATTACH` for SQLite and PostgreSQL, grouped metric pushdown (`query_aggregated_metric`), `sqlglot` AST validation (`src/db/sql_guardrails.py`), interrupt-backed query timeouts, and explicit overflow rejection (`max_rows`).
-* **Bounded Agent Workflow & Alerting**: LangGraph CEVR gate with 1-pass 2D cross-dimensional drilldown (`src/graph.py`), Gemini narrative synthesis with deterministic fallback (`src/agents/llm_adapter.py`), Streamlit dashboard (`src/app.py`), and Slack webhook formatting/dispatch (`src/alerting/slack_notifier.py`).
+* **Bounded Agent Workflow & Interfaces**: LangGraph CEVR gate with 1-pass 2D cross-dimensional drilldown (`src/graph.py`), Gemini narrative synthesis with deterministic fallback (`src/agents/llm_adapter.py`), FastAPI REST API (`src/api/main.py`, `src/api/schemas.py`), Streamlit dashboard (`src/app.py`), and Slack webhook formatting/dispatch (`src/alerting/slack_notifier.py`).
 
 ### Planned Roadmap (Not Yet Implemented)
 * **Adaptive Seasonal Baseline Slicer**: 4-week same-weekday median baseline slicer (`slice_seasonal_baseline`, `mode="seasonal"`, and `tests/engine/test_seasonal_baseline.py`) documented in [docs/enterprise_upgrade_plan.md](docs/enterprise_upgrade_plan.md).
@@ -248,10 +309,10 @@ The copilot supports four flexible data ingestion modes:
 The project adheres to strict software engineering practices:
 
 ```bash
-# Run hermetic test suite (113 tests, 100% hermetic, < 15s execution)
+# Run hermetic test suite (134 tests, 100% hermetic, < 15s execution)
 pytest
 
-# Enforce strict static typing (0 issues across 37 source files)
+# Enforce strict static typing (0 issues across 41 source files)
 mypy src tests
 
 # Fast static analysis and linting
@@ -280,6 +341,10 @@ ruff check src tests
 │   │   └── state.py                # Strict Pydantic v2 RCAState models
 │   ├── alerting/
 │   │   └── slack_notifier.py       # Slack incoming webhook dispatcher & preview
+│   ├── api/                        # FastAPI REST service & strict schemas
+│   │   ├── __init__.py
+│   │   ├── main.py                 # /health, /analyze/aggregate, /analyze/timeseries
+│   │   └── schemas.py              # Pydantic v2 request/response contracts
 │   ├── db/
 │   │   ├── duckdb_manager.py       # Bounded DuckDB manager with timeout & overflow checks
 │   │   └── sql_guardrails.py       # sqlglot AST and token validation for read-only SQL
@@ -290,10 +355,12 @@ ruff check src tests
 │   │   └── variance_waterfall.py   # Kitsberger rate/mix/interaction decomposition
 │   ├── app.py                      # Streamlit executive dashboard & Plotly charts
 │   └── graph.py                    # LangGraph StateGraph workflow definition
-├── tests/                          # 113 hermetic unit and integration tests
+├── tests/                          # 134 hermetic unit and integration tests
 ├── data/                           # Reproducible synthetic dataset generators
 ├── docs/                           # Architecture specs & implementation roadmap
 ├── scripts/                        # Standalone provider smoke tests
+├── Dockerfile                      # Minimal non-root FastAPI container image
+├── .dockerignore                   # Docker build context exclusions
 ├── pyproject.toml                  # Poetry package configuration & tool settings
 └── requirements.txt                # Production dependencies
 ```

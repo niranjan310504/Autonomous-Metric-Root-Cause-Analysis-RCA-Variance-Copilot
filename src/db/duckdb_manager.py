@@ -2,59 +2,27 @@
 
 from __future__ import annotations
 
-import re
+import threading
 import time
 from collections.abc import Iterable
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, cast
 
 import duckdb
 import pandas as pd
 
-_MUTATION = re.compile(
-    r"\b(drop|delete|insert|update|alter|truncate|create|replace|copy|attach|detach|install|load)\b",
-    re.IGNORECASE,
+from db.sql_guardrails import (
+    sql_literal,
+    validate_identifier,
+    validate_simple_identifier,
+    validate_where_clause,
 )
-_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
-_ALIAS = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_COMMENTS = re.compile(r"(--|/\*|\*/)")
+from db.sql_guardrails import (
+    validate_read_only_sql as validate_read_only_sql,
+)
 
-
-def validate_read_only_sql(query: str) -> str:
-    """Validate a single SELECT/WITH query before execution."""
-
-    normalized = query.strip().rstrip(";").strip()
-    if not normalized:
-        raise ValueError("query must not be empty")
-    if ";" in normalized or _MUTATION.search(normalized):
-        raise ValueError("only read-only SQL queries are allowed")
-    if not re.match(r"^(select|with)\b", normalized, re.IGNORECASE):
-        raise ValueError("query must start with SELECT or WITH")
-    return normalized
-
-
-def _validate_identifier(value: str, label: str) -> str:
-    if not _IDENTIFIER.fullmatch(value):
-        raise ValueError(f"{label} must be a valid SQL identifier")
-    return value
-
-
-def _validate_alias(alias: str) -> str:
-    if not _ALIAS.fullmatch(alias):
-        raise ValueError("database alias must be a valid SQL identifier")
-    return alias
-
-
-def _sql_literal(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
-
-
-def _validate_where_clause(where_clause: str) -> str:
-    if not where_clause.strip():
-        raise ValueError("where_clause must not be empty")
-    if ";" in where_clause or _COMMENTS.search(where_clause) or _MUTATION.search(where_clause):
-        raise ValueError("where_clause contains unsafe SQL")
-    return where_clause.strip()
+__all__ = ["DuckDBManager", "validate_read_only_sql"]
 
 
 class DuckDBManager:
@@ -90,7 +58,7 @@ class DuckDBManager:
         """Attach a live database using a dedicated read-only path."""
 
         normalized_type = db_type.strip().lower()
-        safe_alias = _validate_alias(alias)
+        safe_alias = validate_simple_identifier(alias, "database alias")
         if not connection_string:
             raise ValueError("connection_string must not be empty")
         if safe_alias in self._attached_aliases:
@@ -100,14 +68,14 @@ class DuckDBManager:
             if normalized_type == "sqlite":
                 self._connection.execute("LOAD sqlite")
                 statement = (
-                    f"ATTACH {_sql_literal(connection_string)} AS {safe_alias} "
+                    f"ATTACH {sql_literal(connection_string)} AS {safe_alias} "
                     "(TYPE SQLITE, READ_ONLY)"
                 )
             elif normalized_type in {"postgres", "postgresql"}:
                 self._connection.execute("INSTALL postgres")
                 self._connection.execute("LOAD postgres")
                 statement = (
-                    f"ATTACH {_sql_literal(connection_string)} AS {safe_alias} "
+                    f"ATTACH {sql_literal(connection_string)} AS {safe_alias} "
                     "(TYPE POSTGRES, READ_ONLY)"
                 )
             else:
@@ -122,12 +90,12 @@ class DuckDBManager:
     def list_tables(self, alias: str = "remote_db") -> list[str]:
         """Return attached base-table names without reading table rows."""
 
-        safe_alias = _validate_alias(alias)
+        safe_alias = validate_simple_identifier(alias, "database alias")
         try:
             rows = self._connection.execute(
                 "SELECT table_name "
                 "FROM information_schema.tables "
-                f"WHERE table_catalog = {_sql_literal(safe_alias)} "
+                f"WHERE table_catalog = {sql_literal(safe_alias)} "
                 "AND table_type = 'BASE TABLE' ORDER BY table_name"
             ).fetchall()
         except duckdb.Error as exc:
@@ -137,7 +105,7 @@ class DuckDBManager:
     def detach_database(self, alias: str = "remote_db") -> None:
         """Detach a previously attached database."""
 
-        safe_alias = _validate_alias(alias)
+        safe_alias = validate_simple_identifier(alias, "database alias")
         if safe_alias not in self._attached_aliases:
             return
         try:
@@ -147,26 +115,85 @@ class DuckDBManager:
         self._attached_aliases.discard(safe_alias)
 
     def register_dataframe(self, name: str, frame: pd.DataFrame) -> None:
-        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name):
-            raise ValueError("table name must be a simple identifier")
-        self._connection.register(name, frame)
+        safe_name = validate_simple_identifier(name, "table name")
+        self._connection.register(safe_name, frame)
 
     def schema(self, table_name: str) -> list[dict[str, str]]:
-        _validate_identifier(table_name, "table")
-        rows = self._connection.execute(f"DESCRIBE {table_name}").fetchall()
+        safe_table = validate_identifier(table_name, "table")
+        rows = self._connection.execute(f"DESCRIBE {safe_table}").fetchall()
         return [{"name": str(row[0]), "type": str(row[1])} for row in rows]
 
-    def run_read_only(self, query: str) -> pd.DataFrame:
-        safe_query = validate_read_only_sql(query)
-        bounded_query = f"SELECT * FROM ({safe_query}) AS _rca_result LIMIT {self.max_rows}"
+    def _execute_bounded_query(
+        self,
+        query: str,
+        alias: str,
+        error_prefix: str,
+        *,
+        max_rows: int | None = None,
+        allow_truncation: bool = False,
+        include_error_detail: bool = True,
+    ) -> pd.DataFrame:
+        effective_limit = self.max_rows if max_rows is None else max_rows
+        if effective_limit < 1:
+            raise ValueError("max_rows must be positive")
+        fetch_limit = effective_limit if allow_truncation else effective_limit + 1
+        bounded_query = f"SELECT * FROM ({query}) AS {alias} LIMIT {fetch_limit}"
+
+        lock = threading.Lock()
+        finished = False
+        timed_out = threading.Event()
+
+        def _on_timeout() -> None:
+            with lock:
+                if finished:
+                    return
+                timed_out.set()
+                with suppress(duckdb.Error):
+                    self._connection.interrupt()
+
         started = time.monotonic()
+        timer = threading.Timer(self.timeout_seconds, _on_timeout)
+        timer.daemon = True
+        timer.start()
         try:
             result = self._connection.execute(bounded_query).fetchdf()
         except duckdb.Error as exc:
-            raise ValueError(f"analytical query failed: {exc}") from exc
-        if time.monotonic() - started > self.timeout_seconds:
-            raise TimeoutError("analytical query exceeded the configured timeout")
+            if timed_out.is_set():
+                raise TimeoutError(f"{error_prefix} exceeded the configured timeout") from exc
+            detail = f": {exc}" if include_error_detail else ""
+            raise ValueError(f"{error_prefix} failed{detail}") from exc
+        finally:
+            with lock:
+                finished = True
+            timer.cancel()
+
+        if timed_out.is_set() or (time.monotonic() - started > self.timeout_seconds):
+            raise TimeoutError(f"{error_prefix} exceeded the configured timeout")
+        if not allow_truncation and len(result) > effective_limit:
+            raise ValueError(
+                f"{error_prefix} exceeded max_rows={effective_limit}; "
+                "refine the query, raise max_rows, or pass allow_truncation=True"
+            )
         return result
+
+    def run_read_only(
+        self,
+        query: str,
+        *,
+        max_rows: int | None = None,
+        allow_truncation: bool = False,
+    ) -> pd.DataFrame:
+        """Execute a validated read-only query with timeout and overflow detection."""
+
+        safe_query = validate_read_only_sql(query)
+        return self._execute_bounded_query(
+            safe_query,
+            "_rca_result",
+            "analytical query",
+            max_rows=max_rows,
+            allow_truncation=allow_truncation,
+            include_error_detail=True,
+        )
 
     def query_aggregated_metric(
         self,
@@ -175,43 +202,45 @@ class DuckDBManager:
         numerator: str,
         denominator: str,
         where_clause: str | None = None,
+        *,
+        max_rows: int | None = None,
+        allow_truncation: bool = False,
     ) -> pd.DataFrame:
         """Push down a grouped metric aggregation and return only aggregate rows."""
 
-        safe_table = _validate_identifier(table, "table")
+        safe_table = validate_identifier(table, "table")
         if not dimensions:
             raise ValueError("dimensions must not be empty")
-        safe_dimensions = [_validate_identifier(item, "dimension") for item in dimensions]
-        safe_numerator = _validate_identifier(numerator, "numerator")
-        safe_denominator = _validate_identifier(denominator, "denominator")
+        safe_dimensions = [validate_identifier(item, "dimension") for item in dimensions]
+        safe_numerator = validate_identifier(numerator, "numerator")
+        safe_denominator = validate_identifier(denominator, "denominator")
         dimension_sql = ", ".join(safe_dimensions)
-        where_sql = f" WHERE {_validate_where_clause(where_clause)}" if where_clause else ""
+        where_sql = f" WHERE ({validate_where_clause(where_clause)})" if where_clause else ""
         query = (
             f"SELECT {dimension_sql}, SUM({safe_numerator}) AS {safe_numerator}, "
             f"SUM({safe_denominator}) AS {safe_denominator} "
             f"FROM {safe_table}{where_sql} GROUP BY {dimension_sql}"
         )
-        bounded_query = f"SELECT * FROM ({query}) AS _rca_aggregate LIMIT {self.max_rows}"
-        started = time.monotonic()
-        try:
-            result = self._connection.execute(bounded_query).fetchdf()
-        except duckdb.Error as exc:
-            raise ValueError("aggregated metric query failed") from exc
-        if time.monotonic() - started > self.timeout_seconds:
-            raise TimeoutError("aggregated metric query exceeded the configured timeout")
-        return result
+        return self._execute_bounded_query(
+            query,
+            "_rca_aggregate",
+            "aggregated metric query",
+            max_rows=max_rows,
+            allow_truncation=allow_truncation,
+            include_error_detail=False,
+        )
 
     def cardinalities(
         self, table_name: str, columns: Iterable[str], limit: int = 20
     ) -> dict[str, int]:
         if limit < 1:
             raise ValueError("limit must be positive")
+        safe_table = validate_identifier(table_name, "table")
         results: dict[str, int] = {}
         for column in columns:
-            if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", column):
-                raise ValueError("column names must be simple identifiers")
+            safe_column = validate_simple_identifier(column, "column")
             result = self.run_read_only(
-                f"SELECT COUNT(DISTINCT {column}) AS cardinality FROM {table_name}"
+                f"SELECT COUNT(DISTINCT {safe_column}) AS cardinality FROM {safe_table}"
             )
             cardinality = cast(Any, result.iloc[0, 0])
             results[column] = min(int(cardinality), limit)

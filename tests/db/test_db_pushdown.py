@@ -108,3 +108,54 @@ def test_identifiers_and_connection_errors_do_not_leak_credentials(tmp_path: Pat
                 "visits",
                 "1=1; SELECT 'password=secret'",
             )
+        for unsafe_where in (
+            "1=1) OR (1=1",
+            "1=1) UNION SELECT 'a', 1, 1 WHERE (1=1",
+            (
+                "visits IN (WITH d AS (DELETE FROM remote_db.clicks RETURNING visits) "
+                "SELECT visits FROM d)"
+            ),
+        ):
+            with pytest.raises(ValueError, match="unsafe"):
+                manager.query_aggregated_metric(
+                    "remote_db.clicks",
+                    ["channel"],
+                    "conversions",
+                    "visits",
+                    unsafe_where,
+                )
+
+
+def test_aggregated_pushdown_detects_truncation_instead_of_swallowing(
+    clickstream_database: tuple[Path, dict[tuple[str, str], tuple[int, int]]],
+) -> None:
+    database_path, expected = clickstream_database
+    with DuckDBManager(max_rows=5) as manager:
+        manager.attach_database("sqlite", str(database_path))
+        with pytest.raises(ValueError, match="max_rows=5"):
+            manager.query_aggregated_metric(
+                "remote_db.clicks",
+                ["channel", "device"],
+                "conversions",
+                "visits",
+            )
+
+        truncated = manager.query_aggregated_metric(
+            "remote_db.clicks",
+            ["channel", "device"],
+            "conversions",
+            "visits",
+            allow_truncation=True,
+        )
+        assert len(truncated) == 5
+
+        exact = manager.query_aggregated_metric(
+            "remote_db.clicks",
+            ["channel", "device"],
+            "conversions",
+            "visits",
+            max_rows=len(expected),
+        )
+        assert len(exact) == len(expected)
+        assert int(exact["conversions"].sum()) == sum(pair[0] for pair in expected.values())
+        assert int(exact["visits"].sum()) == sum(pair[1] for pair in expected.values())

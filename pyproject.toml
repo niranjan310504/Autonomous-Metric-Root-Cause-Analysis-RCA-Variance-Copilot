@@ -9,6 +9,7 @@ packages = [{ include = "agents", from = "src" }, { include = "db", from = "src"
 [tool.poetry.dependencies]
 python = ">=3.11,<4.0"
 duckdb = ">=1.0"
+sqlglot = ">=30.0"
 langgraph = ">=0.2"
 langchain-core = ">=0.3"
 langchain-openai = ">=0.2"

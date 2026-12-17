@@ -80,6 +80,9 @@ def _safe_connection_label(connection: str) -> str:
     return f"{connection[:3]}...{connection[-3:]}" if len(connection) > 8 else "***"
 
 
+_DATABASE_AGGREGATE_MAX_ROWS = 50_000
+
+
 def _load_database_metrics(
     manager: DuckDBManager,
     table: str,
@@ -87,12 +90,15 @@ def _load_database_metrics(
     numerator: str,
     denominator: str,
     dimensions: list[str],
+    *,
+    max_rows: int = _DATABASE_AGGREGATE_MAX_ROWS,
 ) -> pd.DataFrame:
     frame = manager.query_aggregated_metric(
         table,
         [timestamp_column, *dimensions],
         numerator,
         denominator,
+        max_rows=max_rows,
     )
     renamed = frame.rename(
         columns={
@@ -198,7 +204,7 @@ else:
             if old_manager is not None:
                 old_manager.close()
             try:
-                manager = DuckDBManager()
+                manager = DuckDBManager(max_rows=_DATABASE_AGGREGATE_MAX_ROWS)
                 manager.attach_database(database_type, connection_string)
                 st.session_state["database_manager"] = manager
                 st.session_state["database_tables"] = manager.list_tables()

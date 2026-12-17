@@ -1,4 +1,5 @@
 duckdb>=1.0
+sqlglot>=30.0
 langgraph>=0.2
 pydantic>=2.0
 scikit-learn>=1.4

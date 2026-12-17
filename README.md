@@ -2,13 +2,13 @@
 
 [![Live Demo](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://auto-rca.streamlit.app/)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
-[![Tests Passing](https://img.shields.io/badge/pytest-66%20passed-brightgreen.svg)](tests/)
+[![Tests Passing](https://img.shields.io/badge/pytest-113%20passed-brightgreen.svg)](tests/)
 [![Type Checked](https://img.shields.io/badge/mypy-strict%20100%25-blueviolet.svg)](pyproject.toml)
 [![Linted](https://img.shields.io/badge/code%20style-ruff-black.svg)](pyproject.toml)
 [![Architecture](https://img.shields.io/badge/architecture-deterministic--first-orange.svg)](#-core-architecture--separation-of-concerns)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-An enterprise-grade, deterministic-first autonomous copilot designed to diagnose metric drops, attribute multi-dimensional variance, and synthesize executive-ready incident narratives.
+A deterministic-first analytical copilot designed to diagnose metric drops, attribute multi-dimensional variance, and synthesize evidence-grounded incident narratives.
 
 > 🌐 **Live Web Application:** Experience the copilot instantly in your browser at [**auto-rca.streamlit.app**](https://auto-rca.streamlit.app/) *(no local installation or API key required)*.
 
@@ -16,7 +16,7 @@ An enterprise-grade, deterministic-first autonomous copilot designed to diagnose
 
 ## 💡 Core Philosophy: Separation of Compute & Reasoning
 
-Standard "Chat with Data" or LLM-driven analytics bots fail in enterprise environments because:
+Standard "Chat with Data" or LLM-driven analytics bots fail in production analytics workflows because:
 1. **LLMs cannot do arithmetic reliably**: They hallucinate metric deltas, attribution sums, and conversion percentages.
 2. **Unguarded Text-to-SQL introduces critical security & load risks**: Vulnerable to SQL injection, unbounded table scans, and database connection exhaustion.
 3. **Statistical False Positives**: Naive prompts often flag a segment with 3 visits and 0 conversions as a "primary root cause."
@@ -104,7 +104,8 @@ To prevent false alarms and hallucinated drivers on sparse or volatile data:
 ### 5. Direct Database Pushdown & Guarded OLAP
 * Powered by **DuckDB** for ultra-fast columnar analytical queries.
 * **Direct Database Pushdown**: Attaches live **SQLite** and **PostgreSQL** databases as read-only catalogs via DuckDB `ATTACH`. Only aggregated grouped rows are returned over the wire; raw tables are never loaded into memory.
-* **Strict SQL Guardrails**: AST and regex sanitization strictly blocks mutating statements (`DROP`, `DELETE`, `INSERT`, `UPDATE`, `ALTER`, `TRUNCATE`, `ATTACH`), multiline statements, comments, and unbounded joins.
+* **Strict SQL Guardrails**: `sqlglot` AST and token validation enforces a single read-only `SELECT` or CTE statement, recursively rejecting DDL/DML/command nodes (`DROP`, `DELETE`, `INSERT`, `UPDATE`, `ALTER`, `TRUNCATE`, `CREATE`, `REPLACE`, `MERGE`, `ATTACH`, `DETACH`, `COPY`, `INSTALL`, `LOAD`, `PRAGMA`, etc.) across subqueries and CTEs, along with SQL comments and multi-statements.
+* **Bounded Execution without Silent Truncation**: Enforces an interrupt-backed wall-clock timeout (`timeout_seconds`) and raises `ValueError` if results exceed `max_rows` (default `500` on `DuckDBManager`, `50,000` for multi-dimensional time-series database pushdown in `src/app.py`) unless `allow_truncation=True` is explicitly requested.
 
 ```python
 from db.duckdb_manager import DuckDBManager
@@ -174,7 +175,7 @@ Access the live deployed copilot at [**https://auto-rca.streamlit.app/**](https:
 
 ```bash
 # Clone the repository
-git clone https://github.com/your-username/Autonomous-Metric-Root-Cause-Analysis-RCA-Variance-Copilot.git
+git clone https://github.com/niranjan310504/Autonomous-Metric-Root-Cause-Analysis-RCA-Variance-Copilot.git
 cd Autonomous-Metric-Root-Cause-Analysis-RCA-Variance-Copilot
 
 # Create and activate virtual environment
@@ -229,15 +230,28 @@ The copilot supports four flexible data ingestion modes:
 
 ---
 
+## 🗺️ Implemented Capabilities vs. Planned Roadmap
+
+### Implemented
+* **Variance & Statistical Core**: Kitsberger rate/mix/interaction decomposition (`src/engine/variance_waterfall.py`), two-proportion $z$-test with Benjamini-Hochberg FDR control (`src/engine/statistical_significance.py`), weighted decision-tree subgroup mining (`src/engine/subgroup_miner.py`), and WoW/YoY time-series slicing (`src/engine/time_series_baseline.py`).
+* **Database Pushdown & Guardrails**: Read-only DuckDB `ATTACH` for SQLite and PostgreSQL, grouped metric pushdown (`query_aggregated_metric`), `sqlglot` AST validation (`src/db/sql_guardrails.py`), interrupt-backed query timeouts, and explicit overflow rejection (`max_rows`).
+* **Bounded Agent Workflow & Alerting**: LangGraph CEVR gate with 1-pass 2D cross-dimensional drilldown (`src/graph.py`), Gemini narrative synthesis with deterministic fallback (`src/agents/llm_adapter.py`), Streamlit dashboard (`src/app.py`), and Slack webhook formatting/dispatch (`src/alerting/slack_notifier.py`).
+
+### Planned Roadmap (Not Yet Implemented)
+* **Adaptive Seasonal Baseline Slicer**: 4-week same-weekday median baseline slicer (`slice_seasonal_baseline`, `mode="seasonal"`, and `tests/engine/test_seasonal_baseline.py`) documented in [docs/enterprise_upgrade_plan.md](docs/enterprise_upgrade_plan.md).
+* **Warehouse Connectors**: Direct BigQuery and Snowflake pushdown connectors beyond SQLite and PostgreSQL.
+
+---
+
 ## 🧪 Quality & Engineering Standards
 
-The project adheres to strict production software engineering principles:
+The project adheres to strict software engineering practices:
 
 ```bash
-# Run hermetic test suite (66 tests, 100% hermetic, < 25s execution)
+# Run hermetic test suite (113 tests, 100% hermetic, < 15s execution)
 pytest
 
-# Enforce strict static typing (0 issues across 34 source files)
+# Enforce strict static typing (0 issues across 37 source files)
 mypy src tests
 
 # Fast static analysis and linting
@@ -246,8 +260,8 @@ ruff check src tests
 
 ### Engineering Guarantees
 * **Hermetic Testing**: Unit and integration tests never make outbound network calls; all external APIs are mocked or verified via deterministic fallback seams.
-* **Strict Static Typing**: `mypy --strict` compliance across 100% of the codebase with explicit package exports and Pydantic v2 runtime contracts.
-* **SQL Injection Immunity**: Regex and AST validation forbids mutating keywords, comments, and multi-statements on all database operations.
+* **Strict Static Typing**: `mypy --strict` across `src/` and `tests/` with explicit package exports, Pydantic v2 runtime contracts, and third-party stub overrides only for untyped plotting/ML libraries in `pyproject.toml`.
+* **Read-Only SQL Guardrails**: `sqlglot` AST and token validation restricts queries to a single read-only `SELECT`/CTE statement, recursively blocking DDL/DML/command nodes across subqueries, SQL comments, and multi-statements, alongside identifier and `WHERE`-clause containment checks.
 * **Zero Scaffolding / Dead Code**: Verified by automated repository structure regression tests ([`test_package_layout.py`](file:///n:/projects/Autonomous%20Metric%20Root%20Cause%20Analysis%20%28RCA%29%20&%20Variance%20Copilot/Autonomous-Metric-Root-Cause-Analysis-RCA-Variance-Copilot/tests/test_package_layout.py)).
 
 ---
@@ -267,7 +281,8 @@ ruff check src tests
 │   ├── alerting/
 │   │   └── slack_notifier.py       # Slack incoming webhook dispatcher & preview
 │   ├── db/
-│   │   └── duckdb_manager.py       # Read-only DuckDB wrapper with query guardrails
+│   │   ├── duckdb_manager.py       # Bounded DuckDB manager with timeout & overflow checks
+│   │   └── sql_guardrails.py       # sqlglot AST and token validation for read-only SQL
 │   ├── engine/                     # Pure analytical and statistical core
 │   │   ├── statistical_significance.py # Two-proportion z-test & Benjamini-Hochberg FDR
 │   │   ├── subgroup_miner.py       # Weighted decision tree subgroup discovery
@@ -275,9 +290,9 @@ ruff check src tests
 │   │   └── variance_waterfall.py   # Kitsberger rate/mix/interaction decomposition
 │   ├── app.py                      # Streamlit executive dashboard & Plotly charts
 │   └── graph.py                    # LangGraph StateGraph workflow definition
-├── tests/                          # 66 hermetic unit and integration tests
+├── tests/                          # 113 hermetic unit and integration tests
 ├── data/                           # Reproducible synthetic dataset generators
-├── docs/                           # Architecture specs & enterprise roadmaps
+├── docs/                           # Architecture specs & implementation roadmap
 ├── scripts/                        # Standalone provider smoke tests
 ├── pyproject.toml                  # Poetry package configuration & tool settings
 └── requirements.txt                # Production dependencies

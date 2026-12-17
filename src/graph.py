@@ -44,7 +44,7 @@ def run_analysis(baseline: pd.DataFrame, current: pd.DataFrame) -> RCAState:
     baseline_records = cast(list[dict[str, Any]], baseline.to_dict("records"))
     current_records = cast(list[dict[str, Any]], current.to_dict("records"))
     state = RCAState(baseline=baseline_records, current=current_records)
-    with DuckDBManager() as manager:
+    with DuckDBManager(max_rows=max(len(baseline), len(current), 500)) as manager:
         manager.register_dataframe("current_metrics", current)
         manager.register_dataframe("current_metrics_baseline", baseline)
         state = inspect_schema(state, manager)

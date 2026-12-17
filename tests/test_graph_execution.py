@@ -148,3 +148,30 @@ def test_timeseries_graph_runs_yoy_analysis(monkeypatch: pytest.MonkeyPatch) -> 
     assert baseline["timestamp"].max() < current["timestamp"].min()
     assert baseline["timestamp"].nunique() >= 300
     assert current["timestamp"].nunique() >= 300
+
+
+def test_graph_handles_more_than_500_input_rows_without_truncation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    baseline = pd.DataFrame(
+        [
+            {
+                "device": "mobile" if idx % 2 == 0 else "desktop",
+                "segment_id": f"seg_{idx}",
+                "visits": 100,
+                "conversions": 10,
+            }
+            for idx in range(550)
+        ]
+    )
+    current = baseline.copy()
+    current.loc[current["device"] == "mobile", "conversions"] = 5
+
+    result = graph.run_analysis(baseline, current)
+
+    assert len(result.findings) > 500
+    assert any(
+        finding.dimension == "device" and finding.segment == "mobile"
+        for finding in result.findings
+    )
